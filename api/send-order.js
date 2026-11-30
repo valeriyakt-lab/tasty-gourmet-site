@@ -1,5 +1,24 @@
 'use strict';
+const MenuOrder = require('../menu-order.js');
 const { sb, staffFromRequest, telegram, iiko, iikoIds, iikoConfigured, parseAddress, sleep, normPhone, notifyClient } = require('./_lib');
+
+// Блюда в заказе для кассы идут в порядке меню: сначала категории (как на сайте), внутри категории порядок блюд меню.
+async function inMenuOrder(lines) {
+  const cats = (await sb('categories?select=id,name,sort&order=sort.asc,id.asc').catch(() => null)) || [];
+  const byCat = new Map(cats.map((c, k) => [c.id, { c, k }]));
+  const groups = new Map();
+  for (const l of lines) {
+    const id = l.menu_items ? l.menu_items.category_id : null, key = byCat.has(id) ? id : 'none';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(l);
+  }
+  const out = [];
+  [...groups.keys()].sort((a, b) => (a === 'none' ? 1e9 : byCat.get(a).k) - (b === 'none' ? 1e9 : byCat.get(b).k)).forEach((key) => {
+    const g = groups.get(key).slice().sort((x, y) => (Number(x.menu_items.sort) || 0) - (Number(y.menu_items.sort) || 0) || x.id - y.id);
+    out.push(...(key === 'none' ? g : MenuOrder.sortItems(byCat.get(key).c.name, g)));
+  });
+  return out;
+}
 
 // Передача заказа на кассу iiko.
 // Вызывает сайт (после оформления заказа клиентом) или администратор (кнопка «Отправить в iiko»).
@@ -9,7 +28,7 @@ module.exports = async (req, res) => {
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     const admin = await staffFromRequest(req);
-    const sel = '*,clients(name,phone,access_token),order_items(name,qty,price,menu_items(iiko_id,price))';
+    const sel = '*,clients(name,phone,access_token),order_items(id,name,qty,price,menu_items(iiko_id,price,sort,category_id))';
     if (admin) {
       const q = body.order_id ? 'id=eq.' + encodeURIComponent(body.order_id) : 'number=eq.' + encodeURIComponent(body.number || '');
       order = ((await sb('orders?select=' + sel + '&' + q)) || [])[0];
@@ -54,7 +73,7 @@ module.exports = async (req, res) => {
         orderServiceType: order.pickup ? 'DeliveryByClient' : 'DeliveryByCourier',
         comment,
         // цена передаётся только если она отличается от обычной (оптовая цена клиента), иначе берётся цена iiko
-        items: order.order_items.map((i) => ({ productId: i.menu_items.iiko_id, type: 'Product', amount: i.qty, ...(Number(i.price) !== Number(i.menu_items.price) ? { price: Number(i.price) } : {}) })),
+        items: await inMenuOrder(order.order_items).then((list) => list.map((i) => ({ productId: i.menu_items.iiko_id, type: 'Product', amount: i.qty, ...(Number(i.price) !== Number(i.menu_items.price) ? { price: Number(i.price) } : {}) }))),
         ...(order.pickup ? {} : (() => { const a = parseAddress(order.address); return { deliveryPoint: { address: { street: { name: a.street, city: process.env.IIKO_CITY || 'Алматы' }, house: a.house, ...(a.flat ? { flat: a.flat } : {}) }, comment: order.address } }; })()),
       },
     };
