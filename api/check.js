@@ -9,7 +9,8 @@ module.exports = async (req, res) => {
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
     if (body.what === 'telegram') {
       const t = await telegram('✅ Tasty Gourmet: проверка связи. Если вы видите это сообщение, уведомления об ошибках заказов будут приходить сюда.');
-      return res.status(200).json({ ok: t.sent, message: t.sent ? 'Сообщение отправлено, проверьте Telegram' : t.reason });
+      const me = await tgCall('getMe', {}).catch(() => null);
+      return res.status(200).json({ ok: t.sent, message: t.sent ? 'Сообщение отправлено, проверьте Telegram.' + (me ? '\nЭто бот нового сайта: @' + me.username + ' (именно ему нужно писать /start для сводки).' : '') : t.reason });
     }
     if (body.what === 'telegram-webhook') {
       // подключает кнопки «Одобрить/Отклонить»; отказывается, если у бота уже стоит чужой webhook (например, n8n)
@@ -19,7 +20,8 @@ module.exports = async (req, res) => {
       let ours = false; try { ours = !!info.url && new URL(info.url).pathname === '/api/telegram'; } catch (e) { ours = false; }
       if (info.url && info.url !== url && !ours) return res.status(200).json({ ok: false, message: 'У этого бота уже подключён другой webhook (' + info.url + '). Скорее всего, он используется старым сайтом. Создайте отдельного бота для нового сайта, иначе старый сайт перестанет получать сообщения.' });
       await tgCall('setWebhook', { url, secret_token: webhookSecret(), allowed_updates: ['callback_query', 'message'] });
-      return res.status(200).json({ ok: true, message: 'Кнопки подключены: ' + url });
+      const me2 = await tgCall('getMe', {}).catch(() => null);
+      return res.status(200).json({ ok: true, message: 'Кнопки подключены: ' + url + (me2 ? '\nБот нового сайта: @' + me2.username + ' (писать /start нужно ему).' : '') });
     }
     if (body.what === 'iiko') {
       if (!iikoConfigured()) return res.status(200).json({ ok: false, message: 'Не задан IIKO_API_LOGIN в переменных окружения Vercel' });
