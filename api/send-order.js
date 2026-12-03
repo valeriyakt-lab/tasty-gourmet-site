@@ -100,13 +100,19 @@ module.exports = async (req, res) => {
       if (st.state !== 'Success') throw new Error('iiko: ' + ((st.exception && st.exception.message) || JSON.stringify(st.exception || st)));
       confirmed = true;
     }
-    // убеждаемся, что заказ действительно создан в iiko
+    // убеждаемся, что iiko не вернул ошибку создания. Команда уже выполнена («Success») — этого достаточно: статус «в обработке» в карточке заказа
+    // iiko обновляет с задержкой, и раньше из-за этого заказ, который на кассе уже был, ошибочно помечался как не переданный.
     if (r.orderInfo && r.orderInfo.id) {
-      const chk = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [r.orderInfo.id] }).catch(() => null);
-      const o = chk && (chk.orders || [])[0];
-      if (o && o.creationStatus === 'Error') throw new Error('iiko не создал заказ: ' + ((o.errorInfo && (o.errorInfo.message || o.errorInfo.description)) || 'неизвестная ошибка'));
-      if (o && o.creationStatus === 'InProgress') confirmed = false;
-      else if (o && o.creationStatus === 'Success') confirmed = true;
+      const pause = () => sleep(Number(process.env.IIKO_POLL_MS === undefined ? 1500 : process.env.IIKO_POLL_MS));
+      for (let k = 0; k < 4; k++) {
+        const chk = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [r.orderInfo.id] }).catch(() => null);
+        const o = chk && (chk.orders || [])[0];
+        if (o && o.creationStatus === 'Error') throw new Error('iiko не создал заказ: ' + ((o.errorInfo && (o.errorInfo.message || o.errorInfo.description)) || 'неизвестная ошибка'));
+        if (o && o.creationStatus === 'Success') { confirmed = true; break; }
+        if (confirmed) break;                        // команда выполнена, ошибки нет
+        if (!o || o.creationStatus !== 'InProgress') break;
+        await pause();
+      }
     }
     if (!confirmed) throw new Error('iiko не подтвердил создание заказа (возможно, касса недоступна). Проверьте iikoWeb; если заказа там нет, отправьте заново.');
     await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ sending_at: null, iiko_order_id: String(iikoId), iiko_error: null, status: ['new', 'failed'].includes(order.status) ? 'accepted' : order.status }) });
