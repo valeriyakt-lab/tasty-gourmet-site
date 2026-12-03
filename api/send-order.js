@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const MenuOrder = require('../menu-order.js');
 const { sb, staffFromRequest, telegram, iiko, iikoIds, iikoConfigured, parseAddress, sleep, normPhone, notifyClient } = require('./_lib');
 
@@ -47,8 +48,9 @@ module.exports = async (req, res) => {
     }
 
     // защита от двойной отправки: браузер клиента и страж в базе могут прийти одновременно
-    const cutoff = new Date(Date.now() - 90000).toISOString();
-    const claim = await sb('orders?id=eq.' + order.id + '&iiko_order_id=is.null&or=(sending_at.is.null,sending_at.lt.' + cutoff + ')', { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ sending_at: new Date().toISOString(), send_attempts: Number(order.send_attempts || 0) + 1 }) });
+    const cutoff = new Date(Date.now() - 150000).toISOString();
+    let orderUuid = order.iiko_uuid || crypto.randomUUID();   // постоянный номер заказа для iiko: повторные попытки не создают второй заказ
+    const claim = await sb('orders?id=eq.' + order.id + '&iiko_order_id=is.null&or=(sending_at.is.null,sending_at.lt.' + cutoff + ')', { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ sending_at: new Date().toISOString(), send_attempts: Number(order.send_attempts || 0) + 1, iiko_uuid: orderUuid }) });
     if (!claim || !claim.length) return res.status(200).json({ ok: true, busy: true });
     if (body.watchdog && Number(order.send_attempts || 0) >= 3) throw new Error('Автоматическая отправка не удалась с нескольких попыток');
 
@@ -89,12 +91,24 @@ module.exports = async (req, res) => {
     const alive = await iiko('/api/1/terminal_groups/is_alive', { organizationIds: [ids.org], terminalGroupIds: [ids.tg] }).catch(() => null);
     const st0 = alive && (alive.isAliveStatus || [])[0];
     if (st0 && st0.isAlive === false) throw new Error('Касса iiko не в сети (терминал отключён). Включите кассу и отправьте заказ заново.');
-    const r = await iiko('/api/1/deliveries/create', payload);
+    // повторная попытка не создаёт второй заказ: если заказ с нашим номером уже есть в iiko (создала прежняя попытка), просто подтверждаем его
+    const had = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [orderUuid] }).catch(() => null);
+    const hadOrder = had && (had.orders || [])[0];
+    let r;
+    if (hadOrder && hadOrder.creationStatus !== 'Error') r = { orderInfo: { id: orderUuid } };
+    else {
+      if (hadOrder) { orderUuid = crypto.randomUUID(); await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ iiko_uuid: orderUuid }) }); }
+      payload.order.id = orderUuid;
+      r = await iiko('/api/1/deliveries/create', payload);
+      // запоминаем номер, под которым заказ создан в iiko, до ожидания подтверждения: если функция оборвётся, повтор найдёт этот заказ
+      const real = r.orderInfo && r.orderInfo.id;
+      if (real && real !== orderUuid) await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ iiko_uuid: real }) }).catch(() => {});
+    }
     const iikoId = (r.orderInfo && r.orderInfo.id) || r.correlationId || 'ok';
     // как в старом сценарии: ждём, пока касса примет команду (до 6 проверок), и сообщаем об ошибке, если она есть
     let confirmed = !r.correlationId;
-    for (let i = 0; i < 8 && r.correlationId && !confirmed; i++) {
-      await sleep(Number(process.env.IIKO_POLL_MS === undefined ? 2000 : process.env.IIKO_POLL_MS));
+    for (let i = 0; i < 12 && r.correlationId && !confirmed; i++) {
+      await sleep(Number(process.env.IIKO_POLL_MS === undefined ? 1000 : process.env.IIKO_POLL_MS));
       const st = await iiko('/api/1/commands/status', { organizationId: ids.org, correlationId: r.correlationId }).catch(() => null);
       if (!st || st.state === 'InProgress') continue;
       if (st.state !== 'Success') throw new Error('iiko: ' + ((st.exception && st.exception.message) || JSON.stringify(st.exception || st)));
@@ -103,7 +117,7 @@ module.exports = async (req, res) => {
     // убеждаемся, что iiko не вернул ошибку создания. Команда уже выполнена («Success») — этого достаточно: статус «в обработке» в карточке заказа
     // iiko обновляет с задержкой, и раньше из-за этого заказ, который на кассе уже был, ошибочно помечался как не переданный.
     if (r.orderInfo && r.orderInfo.id) {
-      const pause = () => sleep(Number(process.env.IIKO_POLL_MS === undefined ? 1500 : process.env.IIKO_POLL_MS));
+      const pause = () => sleep(Number(process.env.IIKO_POLL_MS === undefined ? 1000 : process.env.IIKO_POLL_MS));
       for (let k = 0; k < 4; k++) {
         const chk = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [r.orderInfo.id] }).catch(() => null);
         const o = chk && (chk.orders || [])[0];
