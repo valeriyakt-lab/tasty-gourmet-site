@@ -116,18 +116,27 @@ async function iikoToken() {
   if (tokenCache.t && Date.now() < tokenCache.exp) return tokenCache.t;
   const login = need(process.env.IIKO_API_LOGIN, 'IIKO_API_LOGIN');
   const v2 = process.env.IIKO_APP_ID && process.env.IIKO_CLIENT_SECRET;
-  const r = await fetch(IIKO_URL + (v2 ? '/api/v2/access_token' : '/api/1/access_token'), {
+  const r = await fetchT(IIKO_URL + (v2 ? '/api/v2/access_token' : '/api/1/access_token'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(v2 ? { appId: process.env.IIKO_APP_ID, clientSecret: process.env.IIKO_CLIENT_SECRET, apiKey: login } : { apiLogin: login }),
-  });
+  }, 10000);
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.token) throw new Error('iiko: не удалось получить токен (' + (j.errorDescription || j.description || j.error || r.status) + ')');
   tokenCache = { t: j.token, exp: Date.now() + 50 * 60 * 1000 };
   return tokenCache.t;
 }
-async function iiko(path, body) {
+// Запрос к iiko с ограничением по времени: если iiko «зависло», функция не умирает молча на 30-й секунде,
+// а получает понятную ошибку (e.timeout) и заказ остаётся в очереди на повтор.
+async function fetchT(url, opts, ms) {
+  ms = Number(process.env.IIKO_TIMEOUT_MS) || ms;
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ac.signal }); }
+  catch (e) { if (e && e.name === 'AbortError') { const te = new Error('iiko не ответил за ' + Math.round(ms / 1000) + ' сек'); te.timeout = true; throw te; } throw e; }
+  finally { clearTimeout(t); }
+}
+async function iiko(path, body, ms) {
   const token = await iikoToken();
-  const r = await fetch(IIKO_URL + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body || {}) });
+  const r = await fetchT(IIKO_URL + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body || {}) }, ms || 10000);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { if (r.status === 401) tokenCache = { t: null, exp: 0 }; throw new Error('iiko ' + path + ': ' + (j.errorDescription || j.description || j.error || 'ошибка ' + r.status)); }
   return j;

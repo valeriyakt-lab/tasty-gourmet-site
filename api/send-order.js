@@ -99,11 +99,11 @@ module.exports = async (req, res) => {
     else {
       if (hadOrder) { orderUuid = crypto.randomUUID(); await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ iiko_uuid: orderUuid }) }); }
       payload.order.id = orderUuid;
-      try { r = await iiko('/api/1/deliveries/create', payload); }
+      try { r = await iiko('/api/1/deliveries/create', payload, 20000); }
       catch (e) {
         const em = String(e && e.message || '');
         if (/already|exist|duplicate|уже/i.test(em)) r = { orderInfo: { id: orderUuid } };           // заказ с таким номером уже создан прежней попыткой
-        else if (/guid|uuid|\bid\b/i.test(em)) { delete payload.order.id; r = await iiko('/api/1/deliveries/create', payload); }   // iiko не принял наш номер: отправляем по-старому, номер выдаст iiko
+        else if (/guid|uuid|\bid\b/i.test(em)) { delete payload.order.id; r = await iiko('/api/1/deliveries/create', payload, 20000); }   // iiko не принял наш номер: отправляем по-старому, номер выдаст iiko
         else throw e;
       }
       // запоминаем номер, под которым заказ создан в iiko, до ожидания подтверждения: если функция оборвётся, повтор найдёт этот заказ
@@ -141,6 +141,11 @@ module.exports = async (req, res) => {
     return res.status(200).json({ ok: true, iiko_order_id: String(iikoId), client_notified: notified });
   } catch (e) {
     const msg = e.message || String(e);
+    // iiko не ответило вовремя: заказ не помечаем «не передан» (он мог создаться), освобождаем блокировку, повтор сделает страж; номер заказа в iiko уже сохранён, дубля не будет
+    if (e.timeout && order && !(req.body && req.body.watchdog && Number(order.send_attempts || 0) >= 3)) {
+      try { await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ sending_at: null, iiko_error: msg + ' — повторим автоматически' }) }); } catch (e2) { /* не критично */ }
+      return res.status(200).json({ ok: false, retry: true, error: msg });
+    }
     let tg = null;
     if (order) {
       try { await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ status: 'failed', sending_at: null, iiko_error: msg.slice(0, 500) }) }); } catch (e2) { /* ошибку базы сообщит Telegram ниже */ }
