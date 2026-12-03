@@ -85,6 +85,7 @@ async function loadTab(tab = S.tab) {
     d.sch = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   }
   if (tab === 'certs') d.certs = (await db.from('certificates').select('*').order('sort').order('id')).data || [];
+  if (tab === 'settings') d.rcpts = (await db.from('report_recipients').select('*').order('created_at')).data || [];
   if (tab === 'settings') d.settings = (await db.from('settings').select('*').order('key')).data || [];
   render();
 }
@@ -480,7 +481,15 @@ function certsTab() {
 function settingsTab() {
   const names = { show_photos: 'Показывать фото блюд на сайте', sleep_days: 'Через сколько дней без заказов ссылка клиента «засыпает»', min_delivery: 'Минимальная сумма доставки, тг', pickup_address: 'Адрес самовывоза', pickup_from: 'Самовывоз с (время)', manager_phone: 'Телефон менеджера' };
   const shown = (S.d.settings || []).find((x) => x.key === 'show_photos');
+  const RS = { pending: ['ждёт подтверждения', '#fdf3dc'], active: ['получает сводку', '#e7f2eb'], off: ['отключён', '#efece7'] };
+  const rcptCard = `<div class="card"><b>Сводка по блюдам в Telegram</b>
+    <span class="muted">Каждый день в 21:00 каждому подключённому человеку приходит сводка: сколько порций каждого блюда заказали за день (отменённые и не переданные заказы не считаются). Подключение: человек открывает в Telegram бота сайта (того, что присылает вам уведомления об ошибках) и отправляет ему <b>/start</b>. Вам в чат придёт запрос с кнопками «Разрешить», либо подтвердите здесь. Отключиться человек может сам командой /stop.</span>
+    ${(S.d.rcpts || []).length ? (S.d.rcpts || []).map((r) => `<div class="row"><b>${esc(r.name || 'без имени')}</b>${r.username ? `<span class="muted">@${esc(r.username)}</span>` : ''}<span class="pill" style="background:${RS[r.status][1]}">${RS[r.status][0]}</span><span class="spacer"></span>
+      ${r.status !== 'active' ? `<button class="btn" data-act="rcpOn" data-id="${r.id}">Разрешить</button>` : ''}${r.status !== 'off' ? `<button class="btn d" data-act="rcpOff" data-id="${r.id}">Отключить</button>` : ''}</div>`).join('') : '<span class="muted">Пока никто не подключён.</span>'}
+    <div class="row"><label class="row muted">За дату <input type="date" id="rptDate" value="${ymd(new Date())}"></label><button class="btn g" data-act="sendReport">Отправить сводку сейчас</button></div>
+    ${S.rptMsg ? `<pre class="link" style="white-space:pre-wrap">${esc(S.rptMsg)}</pre>` : ''}</div>`;
   return `<h1>Настройки</h1>
+  ${rcptCard}
   <div class="card"><b>Связь с Telegram и iiko</b>
     <span class="muted">Ключи хранятся только в переменных окружения Vercel, здесь они не вводятся. Если заказ не попал на кассу, в Telegram придёт сообщение.</span>
     <div class="row"><button class="btn" data-act="checkTg">Проверить Telegram</button><button class="btn" data-act="checkIiko">Проверить iiko</button><button class="btn g" data-act="checkWebhook">Подключить кнопки Telegram</button></div>
@@ -527,6 +536,14 @@ const A = {
     const pairs = [['schedule_orders', 'sch_orders'], ['schedule_delivery', 'sch_delivery'], ['schedule_weekend', 'sch_weekend'], ['schedule_holidays', 'sch_holidays']];
     for (const [k, id] of pairs) { if (!(await run(db.rpc('staff_set_setting', { p_key: k, p_value: val(id).trim() })))) return; }
     note('График сохранён: клиенты увидят его на сайте'); await loadTab('schedule');
+  },
+  rcpOn: async (el) => { if (await run(db.from('report_recipients').update({ status: 'active', approved_at: new Date().toISOString() }).eq('id', el.dataset.id), 'Разрешено')) loadTab('settings'); },
+  rcpOff: async (el) => { if (await run(db.from('report_recipients').update({ status: 'off' }).eq('id', el.dataset.id), 'Отключено')) loadTab('settings'); },
+  sendReport: async (el) => {
+    el.disabled = true; el.textContent = 'Отправляем…';
+    const r = await api('/api/daily-report', { date: val('rptDate') });
+    S.rptMsg = r.ok ? `Сводка за ${r.date}: заказов ${r.orders}, порций ${r.portions}, разных блюд ${r.dishes}. Отправлено получателям: ${r.sent} из ${r.recipients}${r.failed ? ', не доставлено: ' + r.failed : ''}.${r.recipients ? '' : ' Получателей пока нет: подключите их по инструкции выше.'}\n\n` + (r.preview || '') : 'Не удалось: ' + (r.error || 'ошибка');
+    render();
   },
   reload: () => loadTab(),
   toggleOrders: async () => {

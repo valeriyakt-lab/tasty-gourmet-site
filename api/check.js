@@ -16,7 +16,7 @@ module.exports = async (req, res) => {
       const url = (siteUrl() || 'https://' + req.headers.host) + '/api/telegram';
       const info = await tgCall('getWebhookInfo', {});
       if (info.url && info.url !== url) return res.status(200).json({ ok: false, message: 'У этого бота уже подключён другой webhook (' + info.url + '). Скорее всего, он используется старым сайтом. Создайте отдельного бота для нового сайта, иначе старый сайт перестанет получать сообщения.' });
-      await tgCall('setWebhook', { url, secret_token: webhookSecret(), allowed_updates: ['callback_query'] });
+      await tgCall('setWebhook', { url, secret_token: webhookSecret(), allowed_updates: ['callback_query', 'message'] });
       return res.status(200).json({ ok: true, message: 'Кнопки подключены: ' + url });
     }
     if (body.what === 'iiko') {
