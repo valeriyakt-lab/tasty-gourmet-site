@@ -15,7 +15,9 @@ module.exports = async (req, res) => {
       // подключает кнопки «Одобрить/Отклонить»; отказывается, если у бота уже стоит чужой webhook (например, n8n)
       const url = (siteUrl() || 'https://' + req.headers.host) + '/api/telegram';
       const info = await tgCall('getWebhookInfo', {});
-      if (info.url && info.url !== url) return res.status(200).json({ ok: false, message: 'У этого бота уже подключён другой webhook (' + info.url + '). Скорее всего, он используется старым сайтом. Создайте отдельного бота для нового сайта, иначе старый сайт перестанет получать сообщения.' });
+      // свой же webhook (тот же путь /api/telegram, пусть и с другого адреса, например раньше vercel.app, теперь основной домен) просто обновляем
+      let ours = false; try { ours = !!info.url && new URL(info.url).pathname === '/api/telegram'; } catch (e) { ours = false; }
+      if (info.url && info.url !== url && !ours) return res.status(200).json({ ok: false, message: 'У этого бота уже подключён другой webhook (' + info.url + '). Скорее всего, он используется старым сайтом. Создайте отдельного бота для нового сайта, иначе старый сайт перестанет получать сообщения.' });
       await tgCall('setWebhook', { url, secret_token: webhookSecret(), allowed_updates: ['callback_query', 'message'] });
       return res.status(200).json({ ok: true, message: 'Кнопки подключены: ' + url });
     }
