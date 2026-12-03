@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('crypto');
 const MenuOrder = require('../menu-order.js');
-const { sb, staffFromRequest, telegram, iiko, iikoIds, iikoConfigured, parseAddress, sleep, normPhone, notifyClient } = require('./_lib');
+const { sb, staffFromRequest, telegram, iiko: iikoRaw, iikoIds, iikoConfigured, parseAddress, sleep, normPhone, notifyClient } = require('./_lib');
 
 // Блюда в заказе для кассы идут в порядке меню: сначала категории (как на сайте), внутри категории порядок блюд меню.
 async function inMenuOrder(lines) {
@@ -48,7 +48,7 @@ module.exports = async (req, res) => {
     }
 
     // защита от двойной отправки: браузер клиента и страж в базе могут прийти одновременно
-    const cutoff = new Date(Date.now() - 150000).toISOString();
+    const cutoff = new Date(Date.now() - 90000).toISOString();
     let orderUuid = order.iiko_uuid || crypto.randomUUID();   // постоянный номер заказа для iiko: повторные попытки не создают второй заказ
     const claim = await sb('orders?id=eq.' + order.id + '&iiko_order_id=is.null&or=(sending_at.is.null,sending_at.lt.' + cutoff + ')', { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ sending_at: new Date().toISOString(), send_attempts: Number(order.send_attempts || 0) + 1, iiko_uuid: orderUuid }) });
     if (!claim || !claim.length) return res.status(200).json({ ok: true, busy: true });
@@ -57,6 +57,13 @@ module.exports = async (req, res) => {
     const missing = order.order_items.filter((i) => !(i.menu_items && i.menu_items.iiko_id)).map((i) => i.name);
     if (missing.length) throw new Error('У блюд не задан iiko ID: ' + missing.join(', '));
 
+    // общий бюджет времени (функция живёт 30 сек): каждый запрос к iiko получает только остаток, а не свои 10 секунд; когда время вышло, заказ остаётся в очереди на повтор
+    const t0 = Date.now(), left = () => 26000 - (Date.now() - t0);
+    const iiko = async (path, body, ms) => {
+      if (left() < 2500) { const e = new Error('iiko отвечает слишком медленно'); e.timeout = true; throw e; }
+      return iikoRaw(path, body, Math.min(ms || 10000, left()));
+    };
+    const soft = (p, fallback) => p.catch((e) => { if (e && e.timeout) throw e; return fallback; });
     const phone = normPhone(order.clients && order.clients.phone);
     const ids = await iikoIds();
     // в iiko комментарий не длиннее 500 символов: служебные части (самовывоз, адрес, номер) сохраняем, комментарий клиента при необходимости сокращаем
@@ -82,17 +89,17 @@ module.exports = async (req, res) => {
     // оплата, как в старом сценарии: «Банковские карты» на всю сумму заказа
     const payName = process.env.IIKO_PAYMENT_NAME === undefined ? 'Банковские карты' : process.env.IIKO_PAYMENT_NAME;
     if (payName && Number(order.total) > 0) {
-      const types = ((await iiko('/api/1/payment_types', { organizationIds: [ids.org] }).catch(() => ({}))).paymentTypes || []).filter((t) => !t.isDeleted);
+      const types = ((await soft(iiko('/api/1/payment_types', { organizationIds: [ids.org] }), {})).paymentTypes || []).filter((t) => !t.isDeleted);
       const w = payName.toLowerCase();
       const pt = types.find((t) => String(t.name).toLowerCase() === w) || types.find((t) => String(t.name).toLowerCase().includes(w)) || types.find((t) => t.paymentTypeKind === 'Card');
       if (pt) payload.order.payments = [{ paymentTypeKind: pt.paymentTypeKind || 'Card', sum: Number(order.total), paymentTypeId: pt.id, isProcessedExternally: false }];
     }
     // касса должна быть в сети: иначе iiko принимает команду, но заказ на кассе не появляется
-    const alive = await iiko('/api/1/terminal_groups/is_alive', { organizationIds: [ids.org], terminalGroupIds: [ids.tg] }).catch(() => null);
+    const alive = await soft(iiko('/api/1/terminal_groups/is_alive', { organizationIds: [ids.org], terminalGroupIds: [ids.tg] }), null);
     const st0 = alive && (alive.isAliveStatus || [])[0];
     if (st0 && st0.isAlive === false) throw new Error('Касса iiko не в сети (терминал отключён). Включите кассу и отправьте заказ заново.');
     // повторная попытка не создаёт второй заказ: если заказ с нашим номером уже есть в iiko (создала прежняя попытка), просто подтверждаем его
-    const had = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [orderUuid] }).catch(() => null);
+    const had = await soft(iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [orderUuid] }), null);
     const hadOrder = had && (had.orders || [])[0];
     let r;
     if (hadOrder && hadOrder.creationStatus !== 'Error') r = { orderInfo: { id: orderUuid } };
@@ -115,7 +122,7 @@ module.exports = async (req, res) => {
     let confirmed = !r.correlationId;
     for (let i = 0; i < 12 && r.correlationId && !confirmed; i++) {
       await sleep(Number(process.env.IIKO_POLL_MS === undefined ? 1000 : process.env.IIKO_POLL_MS));
-      const st = await iiko('/api/1/commands/status', { organizationId: ids.org, correlationId: r.correlationId }).catch(() => null);
+      const st = await soft(iiko('/api/1/commands/status', { organizationId: ids.org, correlationId: r.correlationId }), null);
       if (!st || st.state === 'InProgress') continue;
       if (st.state !== 'Success') throw new Error('iiko: ' + ((st.exception && st.exception.message) || JSON.stringify(st.exception || st)));
       confirmed = true;
@@ -125,7 +132,7 @@ module.exports = async (req, res) => {
     if (r.orderInfo && r.orderInfo.id) {
       const pause = () => sleep(Number(process.env.IIKO_POLL_MS === undefined ? 1000 : process.env.IIKO_POLL_MS));
       for (let k = 0; k < 4; k++) {
-        const chk = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [r.orderInfo.id] }).catch(() => null);
+        const chk = await soft(iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: [r.orderInfo.id] }), null);
         const o = chk && (chk.orders || [])[0];
         if (o && o.creationStatus === 'Error') throw new Error('iiko не создал заказ: ' + ((o.errorInfo && (o.errorInfo.message || o.errorInfo.description)) || 'неизвестная ошибка'));
         if (o && o.creationStatus === 'Success') { confirmed = true; break; }
