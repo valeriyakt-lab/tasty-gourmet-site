@@ -52,7 +52,7 @@ module.exports = async (req, res) => {
     let orderUuid = order.iiko_uuid || crypto.randomUUID();   // постоянный номер заказа для iiko: повторные попытки не создают второй заказ
     const claim = await sb('orders?id=eq.' + order.id + '&iiko_order_id=is.null&or=(sending_at.is.null,sending_at.lt.' + cutoff + ')', { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ sending_at: new Date().toISOString(), send_attempts: Number(order.send_attempts || 0) + 1, iiko_uuid: orderUuid }) });
     if (!claim || !claim.length) return res.status(200).json({ ok: true, busy: true });
-    if (body.watchdog && Number(order.send_attempts || 0) >= 3) throw new Error('Автоматическая отправка не удалась с нескольких попыток');
+    const lastAuto = !!body.watchdog && Number(order.send_attempts || 0) >= 3;   // последняя автоматическая попытка: сначала сверяемся с iiko, и только потом объявляем неудачу
 
     const missing = order.order_items.filter((i) => !(i.menu_items && i.menu_items.iiko_id)).map((i) => i.name);
     if (missing.length) throw new Error('У блюд не задан iiko ID: ' + missing.join(', '));
@@ -104,6 +104,7 @@ module.exports = async (req, res) => {
     let r;
     if (hadOrder && hadOrder.creationStatus !== 'Error') r = { orderInfo: { id: orderUuid } };
     else {
+      if (lastAuto) throw new Error('Автоматическая отправка не удалась с нескольких попыток (заказа в iiko нет)');
       if (hadOrder) { orderUuid = crypto.randomUUID(); await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ iiko_uuid: orderUuid }) }); }
       payload.order.id = orderUuid;
       try { r = await iiko('/api/1/deliveries/create', payload, 20000); }
