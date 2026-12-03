@@ -99,7 +99,13 @@ module.exports = async (req, res) => {
     else {
       if (hadOrder) { orderUuid = crypto.randomUUID(); await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ iiko_uuid: orderUuid }) }); }
       payload.order.id = orderUuid;
-      r = await iiko('/api/1/deliveries/create', payload);
+      try { r = await iiko('/api/1/deliveries/create', payload); }
+      catch (e) {
+        const em = String(e && e.message || '');
+        if (/already|exist|duplicate|уже/i.test(em)) r = { orderInfo: { id: orderUuid } };           // заказ с таким номером уже создан прежней попыткой
+        else if (/guid|uuid|\bid\b/i.test(em)) { delete payload.order.id; r = await iiko('/api/1/deliveries/create', payload); }   // iiko не принял наш номер: отправляем по-старому, номер выдаст iiko
+        else throw e;
+      }
       // запоминаем номер, под которым заказ создан в iiko, до ожидания подтверждения: если функция оборвётся, повтор найдёт этот заказ
       const real = r.orderInfo && r.orderInfo.id;
       if (real && real !== orderUuid) await sb('orders?id=eq.' + order.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ iiko_uuid: real }) }).catch(() => {});
