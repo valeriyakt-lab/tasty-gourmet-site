@@ -83,7 +83,10 @@ module.exports = async (req, res) => {
         comment,
         // цена передаётся только если она отличается от обычной (оптовая цена клиента), иначе берётся цена iiko
         items: await inMenuOrder(order.order_items).then((list) => list.map((i) => ({ productId: i.menu_items.iiko_id, type: 'Product', amount: i.qty, ...(Number(i.price) !== Number(i.menu_items.price) ? { price: Number(i.price) } : {}) }))),
-        ...(order.pickup ? {} : (() => { const a = parseAddress(order.address); return { deliveryPoint: { address: { street: { name: a.street, city: process.env.IIKO_CITY || 'Алматы' }, house: a.house, ...(a.flat ? { flat: a.flat } : {}) }, comment: order.address } }; })()),
+        ...(order.pickup ? {} : (() => { const a = parseAddress(order.address); // iiko перестал принимать адрес в виде «улица + дом» для доставки курьером: нужен тип 'city' и непустая строка адреса (line1)
+          const city = process.env.IIKO_CITY || 'Алматы';
+          const line1 = [city, a.street, a.house && a.house !== 'б/н' ? a.house : '', a.flat ? 'кв/оф ' + a.flat : ''].filter(Boolean).join(', ');
+          return { deliveryPoint: { address: { type: 'city', line1 }, comment: order.address } }; })()),
       },
     };
     // оплата, как в старом сценарии: «Банковские карты» на всю сумму заказа
