@@ -65,7 +65,9 @@ async function syncMenu() {
 
   const items = (await sb('menu_items?select=id,name,price,active,iiko_id,sync_hidden,category_id,image_url&iiko_id=not.is.null')) || [];
   // защита: если iiko вернул пустое или подозрительно короткое меню, ничего не меняем
-  if (fromIiko.length < 5 || fromIiko.length < items.length * 0.2) throw new Error('Из iiko пришло ' + fromIiko.length + ' блюд (у нас ' + items.length + '): похоже на сбой, меню не изменено');
+  // сравниваем с тем, что сейчас показывается на сайте (а не со всеми блюдами за всё время: их со временем набирается сотни и порог ломал выгрузку меню покороче)
+  const activeNow = items.filter((i) => i.active).length;
+  if (fromIiko.length < 5 || (activeNow >= 20 && fromIiko.length < activeNow * 0.3)) throw new Error('Из iiko пришло ' + fromIiko.length + ' блюд (сейчас на сайте ' + activeNow + '): похоже на сбой, меню не изменено');
 
   const mine = Object.fromEntries(items.map((i) => [i.iiko_id, i]));
   const seen = new Set(), res = { prices: [], hidden: [], restored: [], added: [], noPrice: [], total: fromIiko.length };
@@ -160,10 +162,14 @@ module.exports = async (req, res) => {
     if (!cron) await saveChoice(body);
     const r = await syncMenu();
     if (r.added.length) await telegram('🆕 В меню iiko появились новые блюда (' + (r.newShown ? 'добавлены на сайт' : 'добавлены скрытыми, проверьте в админке → Меню') + '):\n' + r.added.slice(0, 30).join('\n'));
+    await sb('integration_settings', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ key: 'iiko_menu_error', value: null, updated_at: new Date().toISOString() }) }).catch(() => {});
     return res.status(200).json({ ok: true, ...r });
   } catch (e) {
     const isList = req.body && (req.body.action === 'list' || (typeof req.body === 'string' && req.body.includes('"list"')));
-    if (!isList) await telegram('⚠️ Не удалось обновить меню из iiko: ' + e.message);
+    if (!isList) {
+      await telegram('⚠️ Не удалось обновить меню из iiko: ' + e.message);
+      await sb('integration_settings', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ key: 'iiko_menu_error', value: { at: new Date().toISOString(), message: String(e.message).slice(0, 1500) }, updated_at: new Date().toISOString() }) }).catch(() => {});
+    }
     return res.status(200).json({ ok: false, error: e.message });
   }
 };
