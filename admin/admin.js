@@ -385,6 +385,7 @@ function iikoSyncCard() {
     ${!L ? '<span class="muted">Загружаем список меню из iiko…</span>' : L.error ? `<span class="red" style="font-size:13px">Список меню из iiko не загрузился (${esc(L.error)}). Можно ввести код меню вручную.</span>` : ''}
     <div class="row"><button class="btn o" data-act="syncMenu">Сохранить и обновить меню</button>
       ${l ? `<span class="muted">Последнее обновление: ${fdt(l.at)} · блюд в iiko: ${l.total}</span>` : '<span class="muted">Ещё не обновлялось</span>'}</div>
+    ${(S.d.cfg || {}).iiko_menu_error ? `<div class="msg err"><b>Последняя выгрузка не удалась (${fdt(S.d.cfg.iiko_menu_error.at)}):</b><br>${esc(S.d.cfg.iiko_menu_error.message)}</div>` : ''}
     ${l ? list('Изменились цены', l.prices) + list('Скрыты (нет в меню iiko)', l.hidden) + list('Возвращены в меню', l.restored) + list('Добавлены новые блюда', l.added) + list('Без цены в iiko', l.noPrice) : ''}</div>`;
 }
 
