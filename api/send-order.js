@@ -64,10 +64,17 @@ module.exports = async (req, res) => {
       return iikoRaw(path, body, Math.min(ms || 10000, left()));
     };
     const soft = (p, fallback) => p.catch((e) => { if (e && e.timeout) throw e; return fallback; });
-    const phone = normPhone(order.clients && order.clients.phone);
+    // iiko требует телефон в заказе. Если у клиента номер неполный или пустой, подставляем телефон менеджера, а номер клиента как есть пишем в комментарий
+    const clientPhoneRaw = String((order.clients && order.clients.phone) || '').trim();
+    let phone = normPhone(clientPhoneRaw), phoneNote = '';
+    if (!phone) {
+      const mp = ((await sb('settings?select=value&key=eq.manager_phone').catch(() => null)) || [])[0];
+      phone = normPhone(mp && mp.value) || process.env.IIKO_DEFAULT_PHONE || '+77000000000';
+      phoneNote = clientPhoneRaw ? 'Тел. клиента: ' + clientPhoneRaw : 'Тел. клиента не указан';
+    }
     const ids = await iikoIds();
     // в iiko комментарий не длиннее 500 символов: служебные части (самовывоз, адрес, номер) сохраняем, комментарий клиента при необходимости сокращаем
-    const tail = [order.pickup ? '' : 'Адрес: ' + order.address, 'Заказ с сайта № ' + order.number].filter(Boolean).join(' | ');
+    const tail = [order.pickup ? '' : 'Адрес: ' + order.address, phoneNote, 'Заказ с сайта № ' + order.number].filter(Boolean).join(' | ');
     const head = order.pickup ? 'САМОВЫВОЗ' : '';
     const room = 490 - tail.length - head.length - 6;
     let userNote = String(order.comment || '').trim();
