@@ -48,7 +48,11 @@ async function run(p, okMsg) { const { data, error } = await p; if (error) { not
 async function loadTab(tab = S.tab) {
   const d = S.d;
   if (tab === 'orders') {
-    if (!S.noSync) { S.noSync = true; await api('/api/sync-statuses', {}); setTimeout(() => { S.noSync = false; }, 15000); }
+    // статусы из iiko подтягиваются в фоне и не задерживают открытие вкладки (когда iiko медленный, раньше страница ждала до 30 секунд)
+    if (!S.noSync) {
+      S.noSync = true; setTimeout(() => { S.noSync = false; }, 15000);
+      api('/api/sync-statuses', {}).then((r) => { if (r && r.changed && S.tab === 'orders') loadTab('orders'); }).catch(() => {});
+    }
     if (isMgr()) {
       d.orders = (await db.rpc('staff_orders', { p_from: startISO(S.from), p_to: endISO(S.to), p_client: S.orderClient ? Number(S.orderClient) : null })).data || [];
       if (!d.clients) d.clients = (await db.rpc('staff_clients')).data || [];
