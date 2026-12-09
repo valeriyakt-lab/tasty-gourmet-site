@@ -30,9 +30,11 @@ module.exports = async (req, res) => {
 
     const ids = await iikoIds();
     let changed = 0;
+    const t0 = Date.now();
     for (let i = 0; i < list.length; i += 20) {
+      if (Date.now() - t0 > 18000) break;               // общий лимит времени: медленное iiko не должно держать страницу
       const part = list.slice(i, i + 20);
-      const r = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: part.map((o) => o.iiko_order_id) });
+      const r = await iiko('/api/1/deliveries/by_id', { organizationId: ids.org, orderIds: part.map((o) => o.iiko_order_id) }, 8000).catch(() => ({}));
       for (const x of r.orders || []) {
         const o = part.find((p) => p.iiko_order_id === x.id);
         if (!o) continue;
