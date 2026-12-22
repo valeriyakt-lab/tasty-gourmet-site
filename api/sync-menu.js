@@ -1,5 +1,5 @@
 'use strict';
-const { sb, adminFromRequest, telegram, iiko, iikoIds, iikoConfigured } = require('./_lib');
+const { sb, adminFromRequest, telegram, iiko, iikoIds, iikoConfigured, sleep } = require('./_lib');
 const MenuOrder = require('../menu-order.js');
 
 // Обновление меню из iiko («внешнее меню», как в старом сайте).
@@ -28,6 +28,7 @@ async function syncMenu() {
   const showNew = cfg.iiko_new_dishes !== 'hide';   // по умолчанию новое блюдо с ценой сразу в меню, как в старом сайте
   const priceCat = String(cfg.iiko_price_category_id || '').trim();
 
+  const t0 = Date.now();
   const ids = await iikoIds();
   const num = (p) => { const v = p && typeof p === 'object' ? p.currentPrice : p; return Number(v); };
   const img = (x) => { const u = x.buttonImageUrl || (x.images && x.images[0] && (x.images[0].imageUrl || x.images[0].url)) || (x.itemSizes && x.itemSizes[0] && x.itemSizes[0].buttonImageUrl) || ''; return /^https?:\/\//.test(u) ? u : ''; };
@@ -50,7 +51,13 @@ async function syncMenu() {
   ];
   for (const [path, body, parse] of attempts) {
     try {
-      const m = await iiko(path, body);
+      // iiko иногда отвечает «Internal error» / 500 на меню, которое только что создали: повторяем запрос 2 раза с паузой
+      let m, lastErr;
+      for (let k = 0; k < 3; k++) {
+        try { m = await iiko(path, body, 9000); lastErr = null; break; }
+        catch (e) { lastErr = e; if (!/Internal error|ошибка 5\d\d|\b5\d\d\b/i.test(e.message) || Date.now() - t0 > 18000) break; await sleep(1500); }
+      }
+      if (lastErr) throw lastErr;
       const got = parse(m);
       diag.push(path + ': блюд ' + got.length + (got.length ? '' : ' (поля ответа: ' + Object.keys(m).join(', ') + ')'));
       if (got.length) { fromIiko = got; break; }
