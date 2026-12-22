@@ -16,11 +16,22 @@ const store = {
 };
 
 async function rpc(name, args) {
-  const r = await fetch(CFG.SUPABASE_URL + '/rest/v1/rpc/' + name, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', apikey: CFG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + CFG.SUPABASE_ANON_KEY },
-    body: JSON.stringify(args || {}),
-  });
+  // при обрыве связи / 502-504 повторяем (place_order защищён ключом p_key от дублей)
+  let r;
+  for (let i = 0; ; i++) {
+    try {
+      r = await fetch(CFG.SUPABASE_URL + '/rest/v1/rpc/' + name, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: CFG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + CFG.SUPABASE_ANON_KEY },
+        body: JSON.stringify(args || {}),
+      });
+      if ([502, 503, 504, 522, 524].includes(r.status) && i < 2) { await new Promise((z) => setTimeout(z, 1200)); continue; }
+      break;
+    } catch (e) {
+      if (i >= 2) { const err = new Error('network'); err.code = 'network'; throw err; }
+      await new Promise((z) => setTimeout(z, 1200));
+    }
+  }
   const text = await r.text();
   let body = null;
   try { body = text ? JSON.parse(text) : null; } catch (e) {}
@@ -574,7 +585,7 @@ const actions = {
       if (e.code === 'sleeping') { S.cartOpen = false; S.review = false; await load(); return; }
       S.cartError = e.code === 'stopped' ? stopText() : e.code === 'closed' ? closedText() : dup ? `Такая же заявка на этот адрес уже отправлена сегодня (№ ${dup[1]}). Измените состав или выберите другой адрес.`
         : e.code === 'below_min' ? 'Сумма заказа ниже минимальной для доставки.'
-        : e.code === 'unauthorized' ? 'Доступ закрыт. Обратитесь к менеджеру.' : 'Не удалось отправить заявку. Попробуйте ещё раз или позвоните менеджеру.';
+        : e.code === 'unauthorized' ? 'Доступ закрыт. Обратитесь к менеджеру.' : e.code === 'network' ? 'Нет связи с сайтом. Проверьте интернет и нажмите «Подтвердить» ещё раз — заявка не задвоится.' : 'Не удалось отправить заявку. Попробуйте ещё раз или позвоните менеджеру.';
       render();
     }
   },
