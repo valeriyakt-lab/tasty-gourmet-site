@@ -385,8 +385,17 @@ function orderBar() {
 }
 
 // Компактная проверка заявки перед отправкой: что заказано, сколько, на какую сумму
+// заявки, уже отправленные сегодня на этот же адрес: предупреждаем клиента, чтобы поправленная заявка не задвоилась на кассе
+function sameAddrToday() {
+  const norm = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim(), today = fdate(new Date().toISOString());
+  return (S.data.orders || []).filter((o) => !['cancelled', 'failed'].includes(o.status) && fdate(o.created_at) === today
+    && (S.pickup ? o.pickup : (!o.pickup && norm(o.address) === norm(S.addr))));
+}
+
 function reviewView() {
   if (!S.review) return '';
+  const prior = sameAddrToday();
+  const priorHtml = prior.length ? `<div class="err" style="background:#fff4df;color:#8a5200;border-color:#f0c987"><b>Сегодня на этот адрес уже отправлена заявка${prior.length > 1 ? 'ы' : ''}: ${prior.map((o) => '№ ' + esc(o.number) + ' на ' + fmt(o.total) + ' (' + ftime(o.created_at) + ')').join(', ')}.</b><br>Эта заявка будет принята как ещё одна, отдельная. Если нужно только исправить состав, не отправляйте её — позвоните менеджеру, иначе привезут оба заказа.</div>` : '';
   const lines = cartLines(), cnt = lines.reduce((a, l) => a + l.qty, 0), sum = lines.reduce((a, l) => a + l.qty * l.price, 0);
   return `<div class="shade" style="z-index:50" data-act="backReview"></div><div class="modal review" role="dialog" aria-label="Проверьте заявку">
     <div class="modal-h"><div class="geo" style="font-weight:700;font-size:20px;text-transform:uppercase">Проверьте заявку</div><button class="x" data-act="backReview" aria-label="Закрыть">×</button></div>
@@ -394,6 +403,7 @@ function reviewView() {
     <div class="rv-list">${lines.map((l) => `<div class="rv-row"><span class="rv-n">${esc(l.name)}</span><span class="rv-q">× ${l.qty}</span><span class="rv-s">${fmt(l.price * l.qty)}</span></div>`).join('')}</div>
     ${S.comment ? `<div class="rv-comment"><b>Комментарий:</b> ${esc(S.comment)}</div>` : ''}
     <div class="rv-total"><span class="muted">${cnt} шт · ${lines.length} поз.</span><b class="geo">${fmt(sum)}</b></div>
+    ${priorHtml}
     ${S.cartError ? `<div class="err">${esc(S.cartError)}</div>` : ''}
     <div class="rv-btns"><button class="btn btn-ghost" data-act="backReview">Назад</button>
       <button class="btn btn-orange" data-act="confirmSend" ${S.sending ? 'disabled' : ''}>${S.sending ? 'Отправляем…' : 'Подтвердить'}</button></div></div>`;
