@@ -307,6 +307,7 @@ function clientDetail() {
     <div class="msg">Период: ${periodLabel()} · заказов: <b>${S.clientOrders.length}</b> · сумма (без отменённых): <b>${fmt(ordersSum(S.clientOrders))}</b></div>
     ${S.clientOrders.map((o) => `<div style="border-top:1px solid #efece7;padding-top:8px;display:grid;gap:2px">
       <div class="row"><b class="geo green">№ ${esc(o.number)}</b><span class="muted">${fdt(o.created_at)}</span><span class="pill">${STATUSES[o.status] || o.status}</span><span class="spacer"></span><b>${fmt(o.total)}</b></div>
+      <div style="font-weight:700;color:#2f7a43">${o.pickup ? '📍 Самовывоз' : '📍 ' + esc(o.address || 'адрес не указан')}</div>
       <div class="muted">${o.order_items.map((i) => `${esc(i.name)} × ${i.qty}`).join(', ')}</div>
       ${o.comment ? `<div class="ocm"><b>Комментарий:</b> ${esc(o.comment)}</div>` : ''}</div>`).join('') || '<span class="muted">За выбранный период заказов нет</span>'}</div>`;
 }
